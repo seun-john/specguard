@@ -12,7 +12,7 @@ from specguard.models.requirement import Requirement
 from specguard.models.result import CheckResult, Location
 from specguard.rules.base import RuleChecker, register_rule
 from specguard.rules.params import ParameterError, get_bool, get_choice, reject_unknown
-from specguard.utils.text import normalize_heading
+from specguard.utils.text import heading_synonyms, normalize_heading
 
 
 @dataclass
@@ -23,6 +23,7 @@ class _Config:
     exact: bool
     case_sensitive: bool
     ordered: bool
+    synonyms: bool
 
 
 @register_rule
@@ -38,11 +39,15 @@ class RequiredSectionRule(RuleChecker):
         "case_sensitive": "Compare case exactly (default false).",
         "ordered": "The headings must appear in the order listed (default false). Needs "
         "`require: all`.",
+        "synonyms": "Accept common academic names for the same section, e.g. 'Materials and "
+        "Methods' or 'Research Methodology' for 'Methodology', and 'Review of Related "
+        "Literature' for 'Literature Review' (default true).",
     }
 
     def parse(self, parameters: Mapping[str, Any]) -> _Config:
         reject_unknown(
-            parameters, ("headings", "heading", "require", "exact", "case_sensitive", "ordered")
+            parameters,
+            ("headings", "heading", "require", "exact", "case_sensitive", "ordered", "synonyms"),
         )
         raw = parameters.get("headings", parameters.get("heading"))
         if raw is None:
@@ -68,6 +73,7 @@ class RequiredSectionRule(RuleChecker):
             exact=get_bool(parameters, "exact", True),
             case_sensitive=get_bool(parameters, "case_sensitive", False),
             ordered=get_bool(parameters, "ordered", False),
+            synonyms=get_bool(parameters, "synonyms", True),
         )
         if cfg.ordered and cfg.require != "all":
             raise ParameterError("'ordered' needs require: all")
@@ -80,7 +86,15 @@ class RequiredSectionRule(RuleChecker):
         def matches(text: str, name: str) -> bool:
             have = normalize_heading(text, casefold=fold)
             want = normalize_heading(name, casefold=fold)
-            return have == want if cfg.exact else want in have
+            if (have == want) if cfg.exact else (want in have):
+                return True
+            if not cfg.synonyms:
+                return False
+            have_folded = have.casefold()
+            alternatives = heading_synonyms(name) - {want.casefold()}
+            if cfg.exact:
+                return have_folded in alternatives
+            return any(alt in have_folded for alt in alternatives)
 
         found: list[tuple[str, str, Location, bool]] = []  # group label, heading, loc, inferred
         positions: list[int] = []

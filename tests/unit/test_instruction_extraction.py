@@ -99,7 +99,7 @@ class TestForbidden:
     def test_quoted_word_is_whole_word(self) -> None:
         assert rule('Avoid the word "very".') == (
             "forbidden_text",
-            {"values": ["very"], "whole_word": True},
+            {"values": ["very"], "whole_word": True, "inflections": True},
         )
 
     def test_never_include_quoted(self) -> None:
@@ -109,6 +109,7 @@ class TestForbidden:
         assert rule("Avoid the words delve, tapestry and leverage.")[1] == {
             "values": ["delve", "tapestry", "leverage"],
             "whole_word": True,
+            "inflections": True,
         }
 
     def test_placeholder_tokens_are_case_sensitive(self) -> None:

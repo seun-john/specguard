@@ -22,7 +22,7 @@ from specguard import __version__, api
 from specguard.errors import FileAccessError, PathNotAllowedError, SpecGuardError
 from specguard.models.specification import SpecificationError
 from specguard.reports import report_to_dict
-from specguard.utils.paths import resolve_within
+from specguard.utils.paths import MAX_DOCUMENT_BYTES, MAX_SPEC_BYTES, resolve_within
 
 log = logging.getLogger(__name__)
 
@@ -36,6 +36,37 @@ INSTRUCTIONS = (
 _READ_ONLY = ToolAnnotations(
     read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=False
 )
+
+
+# Text passed inline gets the same ceilings as files read from disk, so a client cannot
+# make the server hold or scan an unbounded string.
+MAX_INLINE_TEXT_CHARS = MAX_DOCUMENT_BYTES
+MAX_INSTRUCTION_CHARS = MAX_SPEC_BYTES
+
+
+class InputTooLargeError(SpecGuardError):
+    """An inline text argument is larger than the server accepts."""
+
+
+def _limit(name: str, value: str | list[str], limit: int) -> None:
+    size = len(value) if isinstance(value, str) else sum(len(v) for v in value)
+    if size > limit:
+        raise InputTooLargeError(
+            f"'{name}' is {size:,} characters; the limit is {limit:,}. "
+            "Save it to a file and use audit_file instead."
+        )
+
+
+def is_loopback_host(host: str) -> bool:
+    """True for addresses only this machine can reach (127.x, ::1, localhost)."""
+    import ipaddress
+
+    if host.strip().lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host.strip("[]")).is_loopback
+    except ValueError:
+        return False
 
 
 def _error(code: str, message: str, **extra: Any) -> dict[str, Any]:
@@ -60,6 +91,8 @@ def _guard(func: Callable[..., dict[str, Any]]) -> Callable[..., dict[str, Any]]
             return _error("path_not_allowed", str(exc))
         except FileAccessError as exc:
             return _error("file_error", str(exc))
+        except InputTooLargeError as exc:
+            return _error("input_too_large", str(exc))
         except SpecGuardError as exc:
             return _error("error", str(exc))
         except Exception as exc:
@@ -82,6 +115,7 @@ def create_server(roots: Sequence[Path] | None = None) -> MCPServer:
         Only unambiguous instructions become testable rules. Everything else is returned
         with verification_type semantic, manual or unsupported. Review before using.
         """
+        _limit("instructions", instructions, MAX_INSTRUCTION_CHARS)
         result = api.extract_from_text(instructions)
         spec = api.specification_from_extraction(result, "Extracted requirements")
         return {
@@ -111,6 +145,7 @@ def create_server(roots: Sequence[Path] | None = None) -> MCPServer:
         content: str, specification: dict[str, Any], file_type: str = "txt"
     ) -> dict[str, Any]:
         """Audit text against a specification. `file_type` is `txt` or `md`."""
+        _limit("content", content, MAX_INLINE_TEXT_CHARS)
         report = api.audit_text(content, specification, file_type=file_type)
         return {"ok": True, "report": report_to_dict(report)}
 
@@ -134,14 +169,22 @@ def create_server(roots: Sequence[Path] | None = None) -> MCPServer:
         case_sensitive: bool = True,
         normalize_whitespace: bool = True,
         file_type: str = "txt",
+        normalize_quotes: bool = False,
     ) -> dict[str, Any]:
-        """Check that protected passages appear in `content` exactly, with a diff if not."""
+        """Check that protected passages appear in `content` exactly, with a diff if not.
+
+        Set `normalize_quotes` when the content was copied from Word, so curly and straight
+        quotes count as the same character.
+        """
+        _limit("content", content, MAX_INLINE_TEXT_CHARS)
+        _limit("protected_text", protected_text, MAX_INLINE_TEXT_CHARS)
         result = api.compare_preserved(
             content,
             protected_text,
             file_type=file_type,
             case_sensitive=case_sensitive,
             normalize_whitespace=normalize_whitespace,
+            normalize_quotes=normalize_quotes,
         )
         return {"ok": True, "result": result.model_dump(mode="json")}
 

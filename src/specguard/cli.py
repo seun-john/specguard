@@ -400,6 +400,14 @@ def mcp(
     if transport is Transport.stdio:
         server.run("stdio")
     else:
+        from specguard.mcp.server import is_loopback_host
+
+        if not is_loopback_host(host):
+            err.print(
+                f"[yellow]Warning:[/yellow] listening on {_escape(host)} lets other machines "
+                "call this server with no authentication, and it can read every file under "
+                "its --root folders. Put your own authentication in front of it."
+            )
         err.print(
             f"SpecGuard MCP on http://{host}:{port}/mcp "
             f"(reads files under: {', '.join(map(str, roots))})"

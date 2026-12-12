@@ -12,6 +12,7 @@ import regex
 from specguard.models.document import TextUnit
 from specguard.models.result import Location
 from specguard.utils.safe_regex import finditer_safe
+from specguard.utils.text import fold_text, fold_typography
 
 
 @dataclass
@@ -23,18 +24,35 @@ class Hit:
     location: Location
 
 
+_INFLECTABLE_RE = re.compile(r"[A-Za-z]{3,}")
+
+
+def _inflected(value: str) -> str:
+    """Regex for a single word and its regular inflections: delve, delves, delved, delving."""
+    stem = re.escape(value)
+    if value.lower().endswith("e"):
+        return rf"(?:{stem}(?:s|d|r|rs)?|{re.escape(value[:-1])}(?:ing|ingly))"
+    if value.lower().endswith("y") and value[-2:-1].lower() not in "aeiou":
+        return rf"(?:{stem}(?:ing)?|{re.escape(value[:-1])}(?:ies|ied|ier|iers))"
+    return rf"(?:{stem}(?:s|es|ed|ing|er|ers)?)"
+
+
 def literal_pattern(
-    values: Iterable[str], *, case_sensitive: bool, whole_word: bool
+    values: Iterable[str], *, case_sensitive: bool, whole_word: bool, inflections: bool = False
 ) -> re.Pattern[str]:
     """One compiled alternation for several literal strings.
 
     Spaces in a value match any run of whitespace, so a phrase still matches when a
     paragraph is hard-wrapped. Whole-word anchors apply only where the value's edge
-    character is a word character (an em dash has no "word" around it).
+    character is a word character (an em dash has no "word" around it). With
+    `inflections`, a single-word value also matches its regular endings (-s, -ed, -ing).
     """
     parts: list[str] = []
     for value in sorted(set(values), key=len, reverse=True):
-        body = re.escape(value).replace("\\ ", r"\s+")
+        if inflections and _INFLECTABLE_RE.fullmatch(value):
+            body = _inflected(value)
+        else:
+            body = re.escape(value).replace("\\ ", r"\s+")
         if whole_word:
             if re.match(r"\w", value[0]):
                 body = r"(?<!\w)" + body
@@ -51,20 +69,38 @@ def find_literals(
     *,
     case_sensitive: bool = False,
     whole_word: bool = False,
+    fold: bool = True,
+    inflections: bool = False,
 ) -> list[Hit]:
-    """Every occurrence of any value in `values`, in document order."""
-    pattern = literal_pattern(values, case_sensitive=case_sensitive, whole_word=whole_word)
+    """Every occurrence of any value in `values`, in document order.
+
+    With `fold` (the default), curly quotes and apostrophes match straight ones and
+    invisible characters (soft hyphens, zero-width spaces) are ignored, in both the values
+    and the text, because Word inserts them silently. Locations and excerpts still point at
+    the original text. Pass `fold=False` when the characters themselves are the target.
+    """
+    prepared = [fold_text(v) for v in values] if fold else list(values)
+    pattern = literal_pattern(
+        prepared, case_sensitive=case_sensitive, whole_word=whole_word, inflections=inflections
+    )
     canonical = {
-        re.sub(r"\s+", " ", v) if case_sensitive else re.sub(r"\s+", " ", v).casefold(): v
-        for v in values
+        re.sub(r"\s+", " ", p) if case_sensitive else re.sub(r"\s+", " ", p).casefold(): v
+        for p, v in zip(prepared, values, strict=True)
     }
     hits: list[Hit] = []
     for unit in units:
         flat = unit.flat
-        for m in pattern.finditer(flat):
+        if fold:
+            searched, offsets = fold_typography(flat)
+        else:
+            searched, offsets = flat, list(range(len(flat) + 1))
+        for m in pattern.finditer(searched):
+            start = offsets[m.start()]
+            end = offsets[m.end() - 1] + 1 if m.end() > m.start() else start
             text = re.sub(r"\s+", " ", m.group(0))
-            key = canonical.get(text if case_sensitive else text.casefold(), m.group(0))
-            hits.append(Hit(key, m.group(0), unit.locate(m.start(), m.end())))
+            original = flat[start:end]
+            key = canonical.get(text if case_sensitive else text.casefold(), original)
+            hits.append(Hit(key, original, unit.locate(start, end)))
     return hits
 
 

@@ -1,0 +1,67 @@
+# Meta-writing and "AI-tell" phrase pack. Extend the lists with your own phrases.
+#
+#   specguard audit chapter.docx --spec examples/academic/meta_writing.yml
+#
+# Curly and straight apostrophes match each other, and soft hyphens or zero-width
+# characters inside a phrase are ignored, so phrases typed in Word are still caught.
+
+version: 1
+name: Meta-writing and AI-tell phrases
+
+requirements:
+  - id: MW001
+    description: Do not describe the document itself (meta-writing)
+    category: style
+    severity: major
+    checker: forbidden_text
+    parameters:
+      values:
+        - in this chapter
+        - this chapter discusses
+        - this chapter presents
+        - in this section
+        - this section discusses
+        - this section presents
+        - as mentioned earlier
+        - as mentioned above
+        - as stated earlier
+        - as discussed above
+        - the following section
+        - in the next chapter
+      exclude_sections: [References]
+
+  - id: MW002
+    description: Avoid stock filler phrases
+    category: style
+    severity: major
+    checker: forbidden_text
+    parameters:
+      values:
+        - it is worth noting
+        - it's worth noting
+        - it is important to note
+        - plays a crucial role
+        - plays a pivotal role
+        - in today's world
+        - in conclusion
+      exclude_sections: [References]
+
+  - id: MW003
+    description: Avoid words that read as machine-written, in any form (delve, delved, delving)
+    category: style
+    severity: minor
+    checker: forbidden_text
+    parameters:
+      values: [delve, tapestry, showcase, underscore, multifaceted, realm, intricate, leverage]
+      whole_word: true
+      inflections: true
+      exclude_sections: [References]
+
+  - id: MW004
+    description: Do not use em dashes or typed substitutes for them
+    category: style
+    severity: minor
+    checker: forbidden_punctuation
+    parameters:
+      marks: [dash_like]
+      exclude_sections: [References]
