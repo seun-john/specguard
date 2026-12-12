@@ -175,8 +175,8 @@ Without `--spec`, SpecGuard reads `specguard.yml` in the current folder.
 
 | Checker | Checks |
 | --- | --- |
-| `word_count` | Minimum, maximum, exact or ranged length; can exclude sections such as References. |
-| `forbidden_text` | Listed words or phrases must not appear. Case and whole-word options. |
+| `word_count` | Minimum, maximum, exact or ranged length; can exclude sections such as References, or count one section only (`within_section: Abstract`). |
+| `forbidden_text` | Listed words or phrases must not appear. Case, whole-word and inflection options. Curly and straight apostrophes match each other. |
 | `required_text` | Listed words or phrases must appear (all, or any); `within: first_paragraph` or `last_paragraph` limits where. |
 | `forbidden_regex` / `required_regex` | Regular expressions, run under a timeout. |
 | `occurrences` | A word, phrase or pattern must occur exactly / at least / at most / between N times. |
@@ -194,7 +194,7 @@ Run `specguard rules <name>` for parameters. Details and edge cases: [docs/rules
 
 `.txt`, `.md` and `.docx`. Each keeps paragraph numbers, headings and tables; text and Markdown also keep line numbers, so findings read like `line 72, paragraph 14` or `table 3, row 4`.
 
-Not supported yet: PDF, PPTX, HTML, OCR. Word text boxes, headers, footers, footnotes and comments are not read. See [Limitations](#limitations).
+Not supported yet: PDF, PPTX, HTML, OCR. In Word files, text typed with Track Changes on, content controls, simple fields and nested tables are read, and deleted text is not; text boxes, headers, footers, footnotes, endnotes and comments are not read. See [Limitations](#limitations).
 
 ## How requirement extraction works
 
@@ -202,9 +202,11 @@ Not supported yet: PDF, PPTX, HTML, OCR. Word text boxes, headers, footers, foot
 
 | You write | It becomes |
 | --- | --- |
-| "at least 2000 words", "no more than 3000 words", "between 2,000 and 3,000 words" | `word_count` |
-| "Do not use em dashes or semicolons" | `forbidden_punctuation` |
-| `Avoid the word "very"` | `forbidden_text` |
+| "at least 2000 words", "no more than 3000 words", "between 2,000 and 3,000 words", "Word limit: 5000", "Word count: 3000-3500", "3000 words ± 10%", "between 3k and 4k words" | `word_count` |
+| "The abstract must not exceed 300 words", "Chapter Three must be between 4000 and 6000 words" | `word_count` with `within_section` (never a whole-document limit) |
+| "Do not use em dashes or semicolons", "Em dashes are not allowed" | `forbidden_punctuation` |
+| `Avoid the word "very"`, `Do not use phrases like "In this chapter" or "As mentioned earlier"`, `"In this section" is not allowed`, `The following words are banned: delve, robust`, `Remove all instances of "In conclusion"`, `The document must not contain "X"` | `forbidden_text` |
+| "Avoid first person pronouns (I, we, our)" | `forbidden_text`, whole words, case-sensitive |
 | "Include a conclusion", "Include the sections A, B and C" | `required_section` |
 | "Include at least 30 references", "Use exactly 5 bullet points" | `element_count` |
 | "Mention climate change at least twice" | `occurrences` |
@@ -379,7 +381,10 @@ See [SECURITY.md](SECURITY.md).
 - Word counts are computed from the file and can differ from Word by a few percent. The default counts word tokens; `count_method: whitespace` is closer to Word. Page counts are not measured.
 - The heading and reference detection is structural. In Markdown and DOCX a heading must be a real heading (`#` or a Word Heading style); bold text does not count. In plain text, a short standalone line is accepted with a note. `references` counts one entry per paragraph or list item under the reference-list heading.
 - Extraction is conservative and English-only. It will miss instructions it does not recognise, and it needs the protected text to be supplied to test preservation.
-- DOCX support covers paragraphs, headings, lists, tables and basic page setup. It is not a layout engine.
+- DOCX support covers paragraphs, headings, lists, tables (including nested tables), tracked insertions, content controls, simple fields and basic page setup. It is not a layout engine. Text boxes, headers, footers, footnotes, endnotes and comments are not read.
+- A word limit that names a section with "including" or "with" ("3000 words, including an introduction") is reported as manual, because it is unclear what the limit covers.
+- Fonts and line spacing written as a label ("Font: Times New Roman 12, double spacing") are recorded as unsupported in extraction; use a `docx_format` rule to test them.
+- The `regex` package is required. Without it SpecGuard does not start.
 - Paragraph numbers in DOCX count non-empty body paragraphs in order, which can differ from Word's own numbering.
 
 ## Roadmap

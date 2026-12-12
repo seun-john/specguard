@@ -4,6 +4,29 @@ All notable changes are recorded here. This project follows [Semantic Versioning
 
 ## Unreleased
 
+### Fixed (December 2026 review)
+
+- Extraction no longer turns a ban into a requirement: `the document does not contain the words "X"` is now `forbidden_text`, not `required_text`.
+- Banned-phrase lists written with `like`, `such as`, `the following ...:`, `steer clear of`, `remove all instances of`, `free of`, a passive `"X" is not allowed` / `are banned`, or as bullets under a ban lead-in are extracted. `Em dashes are not allowed` is extracted.
+- Literal matching folds curly quotes and apostrophes to straight ones and ignores soft hyphens and zero-width characters, in both the values and the document. Punctuation rules still see the real characters.
+- `.docx` reading now includes text typed with Track Changes on, content controls, simple fields and nested tables. Deleted text is still ignored.
+- `word_count` gains `within_section`; extraction scopes section-named limits ("The abstract must not exceed 300 words") instead of applying them to the whole document. "excluding references" adds `exclude_sections`.
+- `preserve_text` folds quotes by default for `.docx` documents; the MCP tool `compare_preserved_content` accepts `normalize_quotes`.
+- Headings such as `CHAPTER THREE: METHODOLOGY` are recognised; `required_section` accepts common academic synonyms (`synonyms`, default true).
+- More word-count wording: `Word limit: 5000`, `Word count: 3000-3500`, `3000 words ± 10%`, `3k`, and `N words long` (manual).
+- `spelling_variant` covers health spellings (anaemia, haemoglobin, oedema, foetal, oestrogen, gynaecology, paediatrician, programme) and no longer flags rigorous, humorous, honorary or literary. Extracted spelling rules skip References.
+- `forbidden_punctuation` understands `ellipses`, `dashes`, `semi-colons`, `exclamation points`, `brackets`, `parentheses`; `ellipsis` includes `...`; new `dash_like` group.
+- URLs, DOIs and statistics such as `p<0.05` count as one word.
+- `forbidden_text` gains `inflections`; extracted word bans use it. First-person pronoun bans are extracted as a case-sensitive whole-word ban.
+- `Font: Times New Roman 12, double spacing` is recorded as unsupported instead of being skipped.
+- New example: `examples/academic/meta_writing.yml`.
+
+### Security
+
+- MCP text tools refuse oversized inline input (`input_too_large`).
+- `specguard mcp --transport streamable-http` warns when the bind address is reachable from other machines.
+- SECURITY.md now mentions the one subprocess (`specguard done record`).
+
 Extraction now reads more instructions as tests instead of leaving them unverified: section order (`required_section` gains `ordered`), a stated figure or date that must appear as written, British or American spelling (new `spelling_variant` checker), placeholder text such as `[TBC]`, a closing Conclusion heading, a term in the opening or final paragraph (`required_text` gains `within`), numbered or author-year citations, and `a bulleted list of exactly N points`.
 `spelling_variant` is a word-list check, not a spell checker: a failure is reliable, a pass has confidence 0.75 and says how many pairs were checked. Spellings inside quotation marks are listed in the evidence but not counted. Oxford `-ize` is accepted as British. This changes the earlier rule that `Use British English` is always semantic.
 Fixed `Include a bulleted list of exactly 5 action points` being read as an instruction to preserve text; `exactly` followed by a number is no longer a preservation cue.

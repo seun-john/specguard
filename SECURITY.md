@@ -17,11 +17,12 @@ SpecGuard reads files that other people or programs wrote, and specifications th
 | Path traversal | The MCP server only reads inside the folders given with `--root`; `..` and symlink escapes are refused after resolving. `baseline_file` may not point outside the specification's folder. |
 | Encoding tricks | Text is decoded as UTF-8 (BOM handled), UTF-16 with BOM, or Windows-1252 with a notice; binary data is rejected. |
 | Information leaks | Errors carry a short message, not a traceback or internal path detail. `SPECGUARD_DEBUG=1` restores tracebacks locally. |
-| Code execution | Nothing in an audited document is executed. SpecGuard runs no subprocesses. |
+| Code execution | Nothing in an audited document is executed. The only subprocess is the test command you pass to `specguard done record -- ...`, started without a shell. |
+| Oversized MCP input | Inline `content` is limited to 25 million characters and `instructions` to 1 million; larger inputs return `input_too_large`. |
 
 ## Privacy
 
-SpecGuard makes no network requests and sends no document text anywhere. The MCP HTTP transport, if you start it, listens on `127.0.0.1` unless you pass `--host`. If you expose it to other machines, add your own authentication in front of it: it can read any file under its `--root` folders.
+SpecGuard makes no network requests and sends no document text anywhere. The MCP HTTP transport, if you start it, listens on `127.0.0.1` unless you pass `--host`, and prints a warning when the address is reachable from other machines. If you expose it to other machines, add your own authentication in front of it: it can read any file under its `--root` folders.
 
 A `SemanticVerifier` you plug in yourself may send text to a service; that is your decision and your responsibility.
 

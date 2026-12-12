@@ -14,9 +14,12 @@ parameters:
   include_headings: true       # default
   include_tables: true         # default
   count_method: words          # or: whitespace
+  within_section: Abstract     # optional: count only this section (or a list)
 ```
 
-`words` counts runs of letters and digits; a hyphenated word or `don't` counts once, `1,500` counts once, and `—` or Markdown markers are not words. `whitespace` counts space-separated chunks, closer to Microsoft Word. Neither includes DOCX text boxes, headers or footnotes.
+`words` counts runs of letters and digits; a hyphenated word or `don't` counts once, `1,500` counts once, a URL or DOI counts once, a statistic such as `p<0.05` or `OR=2.3` counts once, and `—` or Markdown markers are not words. `whitespace` counts space-separated chunks, closer to Microsoft Word. Neither includes DOCX text boxes, headers or footnotes.
+
+`within_section` takes a heading name (`Abstract`, `Literature Review`; common names such as "Review of Related Literature" count) or a chapter (`Chapter Three`, `Chapter 3`, `Chapter III`). A chapter runs from its heading to the next chapter heading or to References, so `CHAPTER THREE` followed by a separate `METHODOLOGY` heading is counted as one chapter. If the section is not found the result is UNVERIFIED, never PASS. `extract` adds `within_section` whenever a limit names a section ("The abstract must not exceed 300 words"); it never turns such a limit into a whole-document limit.
 
 ## forbidden_text / required_text
 
@@ -26,7 +29,10 @@ parameters:
   values: [delve, "in conclusion"]
   case_sensitive: false        # default
   whole_word: false            # default; true stops "art" matching "article"
+  inflections: false           # forbidden_text only; true makes "delve" also find delves, delved, delving
 ```
+
+Curly and straight quotes and apostrophes match each other (`it's` finds `it’s`), and soft hyphens and zero-width characters inside a phrase are ignored, because Word and web pages insert them without showing them. Locations still point at the original text. `extract` sets `whole_word` and `inflections` for banned word lists, and `case_sensitive` for first-person pronoun bans (so "US" is not read as "us").
 
 `required_text` adds `require: all | any`. Spaces in a phrase match any whitespace, so a phrase still matches across a hard line wrap. Markdown emphasis and links are removed before matching.
 
@@ -75,9 +81,10 @@ parameters:
   require: all                 # default
   exact: true                  # default; false = the name may appear inside a longer heading
   case_sensitive: false        # default
+  synonyms: true               # default; common academic names for the same section count
 ```
 
-Numbering such as `2.1` or `Chapter 3:` and a trailing colon are ignored when comparing. Only real headings count: `#` in Markdown, Heading styles in Word, and (in plain text) `#`, an underline of `=`/`-`, numbering, or ALL CAPS. In plain text a short standalone line with no full stop is also accepted, with a note and reduced confidence. On failure the report lists the headings that do exist and suggests near matches.
+Numbering such as `2.1`, `Chapter 3:` or `CHAPTER THREE:` and a trailing colon are ignored when comparing. With `synonyms` (the default), "Materials and Methods", "Research Methodology" and "Methods" satisfy "Methodology", and "Review of Related Literature" satisfies "Literature Review". Singular and plural forms ("Conclusion" / "Conclusions") are not merged; list both as alternatives. Only real headings count: `#` in Markdown, Heading styles in Word, and (in plain text) `#`, an underline of `=`/`-`, numbering, or ALL CAPS. In plain text a short standalone line with no full stop is also accepted, with a note and reduced confidence. On failure the report lists the headings that do exist and suggests near matches.
 
 `ordered: true` (with `require: all`) also requires the headings to appear in the order listed; a missing heading is still reported as missing, and an out-of-order set fails with the order that was found.
 
@@ -90,7 +97,7 @@ parameters:
   allow: [Color]               # optional: words to ignore, such as a proper name
 ```
 
-A word-list check, not a spell checker. It looks for spellings of the *other* variant from a built-in list of common pairs (`color`/`colour`, `center`/`centre`, `analyze`/`analyse`, `traveled`/`travelled`, and `-ise`/`-ize` stems), including common endings. A failure names the words and places. A pass has confidence 0.75, because words that are not on the list are not examined, and the evidence says how many pairs were checked. `-ize` is never reported in a British document (Oxford spelling); `-ise` is reported in an American one. Matches inside double quotation marks are not counted, because a title or quotation keeps its own spelling; they are listed in the evidence and in `details.ignored_in_quotes`.
+A word-list check, not a spell checker. It looks for spellings of the *other* variant from a built-in list of common pairs (`color`/`colour`, `center`/`centre`, `analyze`/`analyse`, `traveled`/`travelled`, health terms such as `anemia`/`anaemia`, `hemoglobin`/`haemoglobin`, `fetal`/`foetal`, `program`/`programme`, and `-ise`/`-ize` stems), including common endings. Words spelled the same in both (rigorous, humorous, honorary, literary, programming) are not reported. `extract` adds `exclude_sections: [References]`, because a reference list keeps each source's own spelling. A failure names the words and places. A pass has confidence 0.75, because words that are not on the list are not examined, and the evidence says how many pairs were checked. `-ize` is never reported in a British document (Oxford spelling); `-ise` is reported in an American one. Matches inside double quotation marks are not counted, because a title or quotation keeps its own spelling; they are listed in the evidence and in `details.ignored_in_quotes`.
 
 ## forbidden_punctuation
 
@@ -101,11 +108,11 @@ parameters:
   max_allowed: 0               # total across all marks
 ```
 
-Names: `em_dash`, `en_dash`, `semicolon`, `exclamation_mark`, `ellipsis`, `colon`, `double_hyphen`, `ampersand`, `curly_quotes`. Spelling variants (`em dash`, `em-dashes`) work. Any literal character also works. Nothing is forbidden unless you list it.
+Names: `em_dash`, `en_dash`, `semicolon`, `exclamation_mark`, `ellipsis` (`…` and `...`), `colon`, `double_hyphen`, `ampersand`, `curly_quotes`, `dash` (em and en dash), `bracket`, `parenthesis`, and `dash_like` (an em dash plus the substitutes people type for one: `--`, `―` and a hyphen with a space on each side). Spelling variants (`em dash`, `em-dashes`, `ellipses`, `semi-colons`, `exclamation points`, `parentheses`) work. Any literal character also works. Nothing is forbidden unless you list it.
 
 ## preserve_text
 
-See [specification.md](specification.md#protected-text). Options: `case_sensitive` (default true), `normalize_whitespace` (default true), `normalize_quotes` (default false; a curly quote is a change).
+See [specification.md](specification.md#protected-text). Options: `case_sensitive` (default true), `normalize_whitespace` (default true), `normalize_quotes` (curly and straight quotes count as the same and invisible characters are ignored; default true for .docx, where Word curls quotes as you type, and false for text and Markdown). The MCP tool `compare_preserved_content` accepts `normalize_quotes` too.
 
 ## file_type
 

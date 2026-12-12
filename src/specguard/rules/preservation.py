@@ -27,12 +27,10 @@ from specguard.utils.paths import (
     read_bytes_limited,
     resolve_within,
 )
-from specguard.utils.text import collapse_whitespace, truncate
+from specguard.utils.text import collapse_whitespace, fold_text, truncate
 
 # A near-match must contain at least this share of the protected words, in order.
 NEAR_MATCH_THRESHOLD = 0.6
-
-_QUOTE_MAP = str.maketrans({"‘": "'", "’": "'", "“": '"', "”": '"'})
 
 
 @dataclass
@@ -42,7 +40,7 @@ class _Config:
     split: str
     case_sensitive: bool
     normalize_whitespace: bool
-    normalize_quotes: bool
+    normalize_quotes: bool | None  # None: on for .docx (Word curls quotes), off otherwise
 
 
 @register_rule
@@ -57,7 +55,9 @@ class PreservationRule(RuleChecker):
         "`paragraphs` (blank-line separated) or `whole`.",
         "case_sensitive": "Compare case exactly (default true).",
         "normalize_whitespace": "Treat any run of whitespace as one space (default true).",
-        "normalize_quotes": "Treat curly and straight quotes as equal (default false).",
+        "normalize_quotes": "Treat curly and straight quotes as equal and ignore invisible "
+        "characters such as soft hyphens (default: true for .docx, where Word curls quotes "
+        "as you type, false otherwise).",
     }
 
     def parse(self, parameters: Mapping[str, Any]) -> _Config:
@@ -85,7 +85,11 @@ class PreservationRule(RuleChecker):
             split=get_choice(parameters, "split", ("lines", "paragraphs", "whole"), "lines"),
             case_sensitive=get_bool(parameters, "case_sensitive", True),
             normalize_whitespace=get_bool(parameters, "normalize_whitespace", True),
-            normalize_quotes=get_bool(parameters, "normalize_quotes", False),
+            normalize_quotes=(
+                get_bool(parameters, "normalize_quotes", False)
+                if parameters.get("normalize_quotes") is not None
+                else None
+            ),
         )
 
     # -- helpers -----------------------------------------------------------------------
@@ -119,10 +123,10 @@ class PreservationRule(RuleChecker):
         return items
 
     @staticmethod
-    def _normalizer(cfg: _Config) -> Any:
+    def _normalizer(cfg: _Config, fold_quotes: bool) -> Any:
         def norm(text: str) -> str:
-            if cfg.normalize_quotes:
-                text = text.translate(_QUOTE_MAP)
+            if fold_quotes:
+                text = fold_text(text)
             if cfg.normalize_whitespace:
                 text = collapse_whitespace(text)
             return text if cfg.case_sensitive else text.casefold()
@@ -143,7 +147,12 @@ class PreservationRule(RuleChecker):
     def check(self, document: Document, requirement: Requirement) -> CheckResult:
         cfg = self.parse(requirement.parameters)
         items = self._load_items(cfg)
-        norm = self._normalizer(cfg)
+        fold_quotes = (
+            cfg.normalize_quotes
+            if cfg.normalize_quotes is not None
+            else document.file_type == "docx"
+        )
+        norm = self._normalizer(cfg, fold_quotes)
         units = list(document.units())
         normalized_units = [(u, norm(u.text)) for u in units]
         whole = norm("\n\n".join(u.text for u in units))

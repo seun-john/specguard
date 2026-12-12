@@ -183,7 +183,10 @@ class TestSpellingVariant:
         ],
     )
     def test_extraction(self, text: str, variant: str) -> None:
-        assert rule(text) == ("spelling_variant", {"variant": variant})
+        assert rule(text) == (
+            "spelling_variant",
+            {"variant": variant, "exclude_sections": ["References"]},
+        )
 
     def test_mentioning_a_variant_without_an_instruction_is_not_a_rule(self) -> None:
         result = extract_requirements("Our readers are mostly American English speakers.")

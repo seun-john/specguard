@@ -82,9 +82,6 @@ _PAIRS: list[tuple[str, str]] = [
     ("donut", "doughnut"),
     ("aging", "ageing"),
     ("esthetic", "aesthetic"),
-    ("anemi", "anaemi"),
-    ("pediatric", "paediatric"),
-    ("orthopedic", "orthopaedic"),
     ("maneuver", "manoeuvre"),
     ("diarrhea", "diarrhoea"),
     ("leukemia", "leukaemia"),
@@ -98,6 +95,40 @@ _PAIRS: list[tuple[str, str]] = [
     ("willful", "wilful"),
     ("counselor", "counsellor"),
     ("marvelous", "marvellous"),
+]
+# Health and medical stems (ae/oe words). These take a wider set of endings than _PAIRS
+# (anaemia, anaemic, paediatrician, gynaecology), which is safe because no ordinary word
+# starts with these stems.
+_MEDICAL = [
+    ("anemi", "anaemi"),
+    ("anesthe", "anaesthe"),
+    ("pediatric", "paediatric"),
+    ("orthopedic", "orthopaedic"),
+    ("hemoglobin", "haemoglobin"),
+    ("hemorrhag", "haemorrhag"),
+    ("hematolog", "haematolog"),
+    ("hematom", "haematom"),
+    ("hemophili", "haemophili"),
+    ("hemodialys", "haemodialys"),
+    ("edema", "oedema"),
+    ("fetal", "foetal"),
+    ("fetus", "foetus"),
+    ("estrogen", "oestrogen"),
+    ("gynecolog", "gynaecolog"),
+    ("cesarean", "caesarean"),
+    ("esophag", "oesophag"),
+    ("dyspnea", "dyspnoea"),
+    ("septicemi", "septicaemi"),
+    ("hypoglycemi", "hypoglycaemi"),
+    ("hyperglycemi", "hyperglycaemi"),
+    ("ischemi", "ischaemi"),
+]
+# Whole words only: "programme" is British for a plan or course, but "program",
+# "programming" and "programmed" are standard British for software, so only the noun
+# forms below are reported.
+_WHOLE = [
+    ("program", "programme"),
+    ("programs", "programmes"),
 ]
 # Doubled-consonant forms: American single l, British double l.
 _DOUBLED = [
@@ -130,9 +161,15 @@ _IZE = [
     "neutral", "radical", "stigmat", "styl", "tranquil",
 ]  # fmt: skip
 _IZE_END = r"(?:e|es|ed|ing|ation|ations|er|ers)"
+# No "-ous" or "-ary": rigorous, vigorous, humorous, honorary and literary are spelled the
+# same in both variants.
 _SUFFIX = (
-    r"(?:s|es|d|ed|ing|er|ers|ful|less|ly|ist|ists|ism|y|ies|able|ite|ites|ary|ous|"
+    r"(?:s|es|d|ed|ing|er|ers|ful|less|ly|ist|ists|ism|y|ies|able|ite|ites|"
     r"ation|ations|ment|ments)?"
+)
+_MEDICAL_SUFFIX = (
+    r"(?:a|as|al|ally|c|cs|ics|ia|ias|ian|ians|e|es|ed|ing|s|y|ies|ist|ists|ical|ically|"
+    r"ous|oma|omas|tic|tics)?"
 )
 _LEFT = r"(?<![A-Za-z])"
 _RIGHT = r"(?![A-Za-z])"
@@ -142,19 +179,22 @@ def _compile(forms: list[str]) -> re.Pattern[str]:
     return re.compile("|".join(forms), re.IGNORECASE)
 
 
-def _stem_forms(stems: list[str]) -> list[str]:
-    return [_LEFT + re.escape(s) + _SUFFIX + _RIGHT for s in stems]
+def _stem_forms(stems: list[str], suffix: str = _SUFFIX) -> list[str]:
+    return [_LEFT + re.escape(s) + suffix + _RIGHT for s in stems]
 
 
 def _build() -> dict[str, tuple[re.Pattern[str], int]]:
     """Patterns that find the *wrong* variant for each target variant, and the pair count."""
     us_stems = [us for us, uk in _PAIRS if uk]
     uk_stems = [uk for us, uk in _PAIRS if uk]
-    us_forms = _stem_forms(us_stems) + [_LEFT + re.escape(us) + _RIGHT for us, _ in _DOUBLED]
-    uk_forms = _stem_forms(uk_stems) + [_LEFT + re.escape(uk) + _RIGHT for _, uk in _DOUBLED]
+    whole = _DOUBLED + _WHOLE
+    us_forms = _stem_forms(us_stems) + [_LEFT + re.escape(us) + _RIGHT for us, _ in whole]
+    uk_forms = _stem_forms(uk_stems) + [_LEFT + re.escape(uk) + _RIGHT for _, uk in whole]
+    us_forms += _stem_forms([us for us, _ in _MEDICAL], _MEDICAL_SUFFIX)
+    uk_forms += _stem_forms([uk for _, uk in _MEDICAL], _MEDICAL_SUFFIX)
     # `-ise` is British only; `-ize` is American and also accepted as Oxford British.
     uk_forms += [_LEFT + s + "is" + _IZE_END + _RIGHT for s in _IZE]
-    n_pairs = len(us_stems) + len(_DOUBLED) + len(_IZE)
+    n_pairs = len(us_stems) + len(whole) + len(_MEDICAL) + len(_IZE)
     return {
         # British target: report American spellings (but not -ize).
         "british": (_compile(us_forms), n_pairs),

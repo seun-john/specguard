@@ -1,8 +1,10 @@
 """DOCX extractor built on python-docx.
 
-Covers body paragraphs, headings, list items, tables, section geometry and a few
-document defaults. It does not lay out pages, and it ignores text boxes, headers,
-footers, footnotes and comments.
+Covers body paragraphs, headings, list items, tables (including nested tables), section
+geometry and a few document defaults. Text typed with Track Changes on (insertions),
+text inside content controls and inside simple fields is read; deleted text is not.
+It does not lay out pages, and it ignores text boxes, headers, footers, footnotes,
+endnotes and comments.
 """
 
 from __future__ import annotations
@@ -26,6 +28,75 @@ MAX_UNCOMPRESSED_BYTES = 250 * 1024 * 1024
 MAX_ARCHIVE_MEMBERS = 5000
 
 _HEADING_STYLE_RE = re.compile(r"^heading\s*(\d)$", re.IGNORECASE)
+
+_W_T = qn("w:t")
+_W_TAB = qn("w:tab")
+_W_BREAKS = (qn("w:br"), qn("w:cr"))
+_W_NB_HYPHEN = qn("w:noBreakHyphen")
+_W_P = qn("w:p")
+_W_TBL = qn("w:tbl")
+_W_SDT = qn("w:sdt")
+_W_SDT_CONTENT = qn("w:sdtContent")
+_W_CUSTOM_XML = qn("w:customXml")
+# Text under these elements is not part of the visible document text: deleted or
+# moved-away revisions, and text boxes (documented as not read).
+_SKIP_SUBTREES = frozenset(
+    qn(t) for t in ("w:del", "w:moveFrom", "w:txbxContent", "w:sdtPr", "w:pPr", "w:rPr")
+)
+
+
+def _paragraph_text(p_element: Any) -> str:
+    """Visible text of a `w:p`, including tracked insertions, content controls and fields.
+
+    python-docx's `Paragraph.text` reads only direct runs, so text inside `w:ins`,
+    `w:sdt`, `w:fldSimple` or `w:hyperlink` wrappers was silently dropped.
+    """
+    out: list[str] = []
+
+    def walk(element: Any) -> None:
+        for child in element.iterchildren():
+            tag = child.tag
+            if not isinstance(tag, str) or tag in _SKIP_SUBTREES:
+                continue
+            if tag == _W_T:
+                out.append(child.text or "")
+            elif tag == _W_TAB:
+                out.append("\t")
+            elif tag in _W_BREAKS:
+                out.append("\n")
+            elif tag == _W_NB_HYPHEN:
+                out.append("-")
+            else:
+                walk(child)
+
+    walk(p_element)
+    return "".join(out)
+
+
+def _block_children(element: Any) -> Any:
+    """Paragraphs and tables in order, looking through block-level content controls."""
+    for child in element.iterchildren():
+        tag = child.tag
+        if tag in (_W_P, _W_TBL):
+            yield child
+        elif tag == _W_SDT:
+            for content in child.iterchildren(_W_SDT_CONTENT):
+                yield from _block_children(content)
+        elif tag == _W_CUSTOM_XML:
+            yield from _block_children(child)
+
+
+def _cell_text(tc: Any) -> str:
+    """Text of a table cell, including any table nested inside it."""
+    parts: list[str] = []
+    for block in _block_children(tc):
+        if block.tag == _W_P:
+            parts.append(_paragraph_text(block))
+        else:
+            for row in block.iterchildren(qn("w:tr")):
+                for cell in row.iterchildren(qn("w:tc")):
+                    parts.append(_cell_text(cell))
+    return "\n".join(p for p in parts if p.strip())
 
 
 def _check_archive(data: bytes, source: str) -> None:
@@ -153,10 +224,10 @@ class DocxExtractor(DocumentExtractor):
         para_index = 0
         texts: list[str] = []
 
-        for child in word.element.body.iterchildren():
-            if child.tag == qn("w:p"):
+        for child in _block_children(word.element.body):
+            if child.tag == _W_P:
                 par = DocxParagraph(child, word)
-                text = par.text.strip()
+                text = _paragraph_text(child).strip()
                 if not text:
                     continue
                 position += 1
@@ -182,7 +253,7 @@ class DocxExtractor(DocumentExtractor):
                     doc.headings.append(
                         Heading(text=text, level=level, paragraph=p.index, position=position)
                     )
-            elif child.tag == qn("w:tbl"):
+            elif child.tag == _W_TBL:
                 table = DocxTable(child, word)
                 rows: list[list[str]] = []
                 for row in table.rows:
@@ -192,7 +263,7 @@ class DocxExtractor(DocumentExtractor):
                         if id(cell._tc) in seen:  # merged cells repeat the same element
                             continue
                         seen.add(id(cell._tc))
-                        cells.append(cell.text.strip())
+                        cells.append(_cell_text(cell._tc).strip())
                     rows.append(cells)
                 position += 1
                 doc.tables.append(Table(index=len(doc.tables) + 1, rows=rows, position=position))
