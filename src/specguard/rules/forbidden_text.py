@@ -25,6 +25,7 @@ class _Config:
     values: list[str]
     case_sensitive: bool
     whole_word: bool
+    inflections: bool
     scope: Scope
 
 
@@ -36,15 +37,21 @@ class ForbiddenTextRule(RuleChecker):
         "values / value": "String or list of strings that must not appear.",
         "case_sensitive": "Match case exactly (default false).",
         "whole_word": "Only match whole words, so 'art' does not match 'article' (default false).",
+        "inflections": "Also match a single word's regular endings, so 'delve' finds "
+        "'delves', 'delved' and 'delving' (default false).",
         "exclude_code_blocks / exclude_sections": "Skip parts of the document.",
     }
 
     def parse(self, parameters: Mapping[str, Any]) -> _Config:
-        reject_unknown(parameters, ("values", "value", "case_sensitive", "whole_word", *Scope.KEYS))
+        reject_unknown(
+            parameters,
+            ("values", "value", "case_sensitive", "whole_word", "inflections", *Scope.KEYS),
+        )
         return _Config(
             values=get_str_list(parameters, "values", "value"),
             case_sensitive=get_bool(parameters, "case_sensitive", False),
             whole_word=get_bool(parameters, "whole_word", False),
+            inflections=get_bool(parameters, "inflections", False),
             scope=Scope.from_params(parameters),
         )
 
@@ -52,7 +59,11 @@ class ForbiddenTextRule(RuleChecker):
         cfg = self.parse(requirement.parameters)
         units, notes = cfg.scope.select(document)
         hits = find_literals(
-            units, cfg.values, case_sensitive=cfg.case_sensitive, whole_word=cfg.whole_word
+            units,
+            cfg.values,
+            case_sensitive=cfg.case_sensitive,
+            whole_word=cfg.whole_word,
+            inflections=cfg.inflections,
         )
         shown = ", ".join(f'"{v}"' for v in cfg.values)
         expected = f"None of: {shown}"

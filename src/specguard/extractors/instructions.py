@@ -61,6 +61,8 @@ def to_int(token: str) -> int:
     token = token.strip().lower()
     if token in _NUMWORDS:
         return _NUMWORDS[token]
+    if token.endswith("k"):  # "3k", "2.5k"
+        return round(float(token[:-1].strip().replace(",", "")) * 1000)
     return int(token.replace(",", ""))
 
 
@@ -188,6 +190,19 @@ _CLAUSE_SPLIT = re.compile(
 _SECTION_LEAD_RE = re.compile(r"\b(?:sections?|headings?|chapters?|subheadings?)\b", I)
 
 
+def _strip_quotes(item: str) -> str:
+    return item.strip().strip("\"“”‘’'").strip()
+
+
+def _is_ban_list_lead(text: str) -> bool:
+    """A lead-in such as "Avoid these phrases:" or "The following words are banned:"."""
+    return bool(
+        _KIND_RE.search(text)
+        and (re.search(_BAN_LEAD, text, I) or _PASSIVE_BAN_RE.search(text))
+        and not _POSITION_RE.search(text)
+    )
+
+
 def _chunks(raw: str) -> list[_Chunk]:
     """Group lines, attaching bullet lists and quoted blocks to a lead-in line ending in ':'."""
     lines = raw.replace("\r\n", "\n").split("\n")
@@ -214,6 +229,12 @@ def _chunks(raw: str) -> list[_Chunk]:
                 else:
                     break
                 j += 1
+            if items and _is_ban_list_lead(text):
+                # "Do not use these phrases:" followed by bullets: one ban on every item.
+                quoted = ", ".join(f'"{_strip_quotes(item)}"' for item in items)
+                out.append(_Chunk(f"{text} {quoted}"))
+                i = j
+                continue
             if items or block:
                 if items and not _SECTION_LEAD_RE.search(text):
                     out.append(_Chunk(text))  # a heading such as "Requirements:"
@@ -263,15 +284,15 @@ def _clauses(sentence: str) -> list[str]:
 
 Matcher = Callable[[str, _Chunk], "list[Draft] | None"]
 
-_NEG = r"\b(?:do not|don't|dont|never|must not|mustn't|should not|shouldn't|cannot|can't|may not|avoid|refrain from|no|without)\b"
+_NEG = r"\b(?:do not|don't|dont|does not|doesn't|doesnt|never|must not|mustn't|should not|shouldn't|cannot|can't|may not|is not to|are not to|avoid|refrain from|steer clear of|stay away from|no|without)\b"
 _NEG_STRICT = r"\b(?:do not|don't|never|must not|mustn't|should not|shouldn't|cannot|can't)\b"
 
 
-def _wc_desc(kind: str, n: int) -> str:
+def _wc_desc(kind: str, n: int, subject: str = "Document") -> str:
     return {
-        "min": f"Document must contain at least {n:,} words",
-        "max": f"Document must not exceed {n:,} words",
-        "exact": f"Document must contain exactly {n:,} words",
+        "min": f"{subject} must contain at least {n:,} words",
+        "max": f"{subject} must not exceed {n:,} words",
+        "exact": f"{subject} must contain exactly {n:,} words",
     }[kind]
 
 
@@ -279,36 +300,105 @@ def _wc(kind: str, n: int, note: str) -> Draft:
     return _det(_wc_desc(kind, n), "word_count", {kind: n}, Category.COUNT, Severity.CRITICAL, note)
 
 
+# A word-count number: "3000", "3,000", "3k", "2.5k".
+WCN = r"(?:\d[\d,]*(?:\.\d+)?k\b|\d[\d,]*)"
+_WC_LABEL_RE = re.compile(
+    rf"\bword\s+(?P<label>limit|count|length|range)\s*(?:is|of)?\s*[:=\-–]?\s*"
+    rf"(?:(?:max(?:imum)?|up to|at most)\.?\s+)?(?P<a>{WCN})"
+    rf"(?:\s*(?:-|–|—|to)\s*(?P<b>{WCN}))?(?![\d.]*\s*%)",
+    I,
+)
+_PLUS_MINUS_RE = re.compile(
+    rf"\b(?P<n>{WCN})\s*words?\s*\(?\s*(?:±|\+/-|\+/−|\+-|plus or minus|give or take)\s*"
+    r"(?P<p>\d+(?:\.\d+)?)\s*%",
+    I,
+)
+_WORDS_LONG_RE = re.compile(rf"\b(?P<n>{WCN})\s*words?\s+(?:long|in length)\b", I)
+
+# Sections a word limit may name. A limit that names one applies to that section only.
+_WC_SECTION_RE = re.compile(
+    r"\b(?:chapter\s+(?:one|two|three|four|five|six|seven|eight|nine|ten|\d+|[ivx]+)\b"
+    r"|abstract|executive summary|introduction|background|literature review"
+    r"|review of (?:the |related )?literature|methodology|methods|materials and methods"
+    r"|results|discussion|conclusions?|recommendations?|references|reference list"
+    r"|bibliography|appendix|appendices)\b",
+    I,
+)
+_WC_SECTION_PREFIX_RE = re.compile(
+    r"\b(?P<prep>including|inclusive of|excluding|exclusive of|except(?: for)?|apart from|besides|"
+    r"not counting|plus|with|without|and)\s+(?:the\s+|an?\s+|any\s+|all\s+)?$",
+    I,
+)
+_EXCLUDING = ("excluding", "exclusive of", "except", "except for", "not counting", "without")
+_BACK_MATTER = {"references", "reference list", "bibliography", "appendix", "appendices"}
+_SMALL_WORDS = {"and", "of", "the"}
+
+
+def _section_title(text: str) -> str:
+    words = text.split()
+    out = []
+    for i, w in enumerate(words):
+        lw = w.lower()
+        if i and lw in _SMALL_WORDS:
+            out.append(lw)
+        elif re.fullmatch(r"[ivx]+", lw) and i and words[i - 1].lower() == "chapter":
+            out.append(lw.upper())
+        else:
+            out.append(lw.capitalize())
+    return " ".join(out)
+
+
+def _wc_scope(clause: str) -> tuple[list[str], list[str], bool]:
+    """(sections the limit applies to, back-matter sections to exclude, ambiguous)."""
+    scoped: list[str] = []
+    excluded: list[str] = []
+    ambiguous = False
+    for m in _WC_SECTION_RE.finditer(clause):
+        name = _section_title(m.group(0))
+        prefix = _WC_SECTION_PREFIX_RE.search(clause[max(0, m.start() - 30) : m.start()])
+        if prefix is None:
+            scoped.append(name)
+            continue
+        prep = prefix.group("prep").lower()
+        if prep == "and" and scoped:
+            scoped.append(name)  # "the abstract and introduction"
+        elif prep in _EXCLUDING and m.group(0).lower() in _BACK_MATTER:
+            excluded.append(name)
+        else:
+            ambiguous = True
+    return scoped, excluded, ambiguous
+
+
 _RANGE_RE = re.compile(
-    rf"(?:\b(?:between|from)\s+)?\b(?P<a>{DIGITS})\s*(?:and|to|-|–|—)\s*(?P<b>{DIGITS})[- ]?words?\b",
+    rf"(?:\b(?:between|from)\s+)?\b(?P<a>{WCN})\s*(?:and|to|-|–|—)\s*(?P<b>{WCN})[- ]?words?\b",
     I,
 )
 _BETWEEN_RE = re.compile(
-    rf"\b(?:between|from)\s+(?P<a>{DIGITS})\s*(?:and|to|-|–)\s*(?P<b>{DIGITS})\s*words?\b", I
+    rf"\b(?:between|from)\s+(?P<a>{WCN})\s*(?:and|to|-|–)\s*(?P<b>{WCN})\s*words?\b", I
 )
-_EXACT_WC_RE = re.compile(rf"\b(?:exactly|precisely)\s+(?P<n>{DIGITS})\s*words?\b", I)
+_EXACT_WC_RE = re.compile(rf"\b(?:exactly|precisely)\s+(?P<n>{WCN})\s*words?\b", I)
 _APPROX_WC_RE = re.compile(
-    rf"(?:\b(?:around|about|approximately|roughly|circa|approx\.?|nearly|close to)\s+|~\s*)(?P<n>{DIGITS})[- ]?words?\b",
+    rf"(?:\b(?:around|about|approximately|roughly|circa|approx\.?|nearly|close to)\s+|~\s*)(?P<n>{WCN})[- ]?words?\b",
     I,
 )
-_HYPHEN_WC_RE = re.compile(rf"\b(?P<n>{DIGITS})-words?\b", I)
+_HYPHEN_WC_RE = re.compile(rf"\b(?P<n>{WCN})-words?\b", I)
 _MIN_WC_RE = re.compile(
-    rf"\b(?:at least|a minimum of|minimum of|minimum|min\.?|no (?:fewer|less) than|not (?:fewer|less) than|no shorter than)\s+(?P<n>{DIGITS})\s*\+?\s*words?\b"
-    rf"|\b(?P<n2>{DIGITS})\s*\+?\s*words?\s*(?:or (?:more|above|over)|minimum|min\b)|\b(?P<n3>{DIGITS})\+\s*words?\b",
+    rf"\b(?:at least|a minimum of|minimum of|minimum|min\.?|no (?:fewer|less) than|not (?:fewer|less) than|no shorter than)\s+(?P<n>{WCN})\s*\+?\s*words?\b"
+    rf"|\b(?P<n2>{WCN})\s*\+?\s*words?\s*(?:or (?:more|above|over)|minimum|min\b)|\b(?P<n3>{WCN})\+\s*words?\b",
     I,
 )
 _MIN_STRICT_WC_RE = re.compile(
-    rf"(?<!no )(?<!not )\b(?:more than|over|above|greater than|longer than|in excess of)\s+(?P<n>{DIGITS})\s*words?\b",
+    rf"(?<!no )(?<!not )\b(?:more than|over|above|greater than|longer than|in excess of)\s+(?P<n>{WCN})\s*words?\b",
     I,
 )
 _MAX_WC_RE = re.compile(
     rf"\b(?:at most|a maximum of|maximum of|maximum|max\.?|no more than|not more than|up to|no longer than|not longer than|within|"
-    rf"limit(?:ed)? (?:of|to)|(?:not|never|n't) (?:to )?exceed(?:ing)?|exceed(?:ing)? a maximum of)\s+(?P<n>{DIGITS})\s*words?\b"
-    rf"|\b(?P<n2>{DIGITS})\s*words?\s*(?:or (?:fewer|less|under|below)|maximum|max\b|at most|limit)",
+    rf"limit(?:ed)? (?:of|to)|(?:not|never|n't) (?:to )?exceed(?:ing)?|exceed(?:ing)? a maximum of)\s+(?P<n>{WCN})\s*words?\b"
+    rf"|\b(?P<n2>{WCN})\s*words?\s*(?:or (?:fewer|less|under|below)|maximum|max\b|at most|limit)",
     I,
 )
 _MAX_STRICT_WC_RE = re.compile(
-    rf"(?<!no )(?<!not )\b(?:below|under|less than|fewer than|shorter than)\s+(?P<n>{DIGITS})\s*words?\b",
+    rf"(?<!no )(?<!not )\b(?:below|under|less than|fewer than|shorter than)\s+(?P<n>{WCN})\s*words?\b",
     I,
 )
 
@@ -326,12 +416,82 @@ def _apply_bound(
     return kind, n + delta
 
 
+def _approx_wc(n: int) -> Draft:
+    return Draft(
+        f"Document length of about {n:,} words",
+        "approximate length; no limit was given",
+        category=Category.COUNT,
+        severity=Severity.MINOR,
+        vtype=D.MANUAL,
+        notes=f"'{n:,} words' is approximate, so no pass/fail limit was invented. To test it, "
+        "add a word_count rule with min and max.",
+    )
+
+
 def _first_group(m: re.Match[str]) -> int:
     return to_int(next(g for g in m.groups() if g is not None))
 
 
 def match_word_count(clause: str, chunk: _Chunk) -> list[Draft] | None:
-    """Word limits: at least / at most / exactly / between / below / under."""
+    """Word limits: at least / at most / exactly / between / below / under.
+
+    A limit that names a section ("The abstract must not exceed 300 words") applies to
+    that section only; it never becomes a whole-document limit.
+    """
+    drafts = _word_count_drafts(clause)
+    if not drafts:
+        return None
+    scoped, excluded, ambiguous = _wc_scope(clause)
+    if ambiguous and not scoped:
+        return [
+            Draft(
+                clause.strip().rstrip(".")[:1].upper() + clause.strip().rstrip(".")[1:],
+                "a word limit that mentions a section without saying what it covers",
+                category=Category.COUNT,
+                severity=Severity.MAJOR,
+                vtype=D.MANUAL,
+                notes="The wording names a section, so it is unclear whether the limit is for "
+                "the whole document or that section. No limit was set. To test it, add a "
+                "word_count rule, with within_section if it is for one section.",
+            )
+        ]
+    for draft in drafts:
+        if draft.checker != "word_count":
+            if scoped:
+                draft.description = draft.description.replace(
+                    "Document length", f"{' and '.join(scoped)} length"
+                )
+            continue
+        if scoped:
+            draft.parameters["within_section"] = scoped[0] if len(scoped) == 1 else scoped
+            kind = next(k for k in ("min", "max", "exact") if k in draft.parameters)
+            draft.description = _wc_desc(kind, draft.parameters[kind], " and ".join(scoped))
+            draft.interpretation += f" (counted only in {', '.join(scoped)})"
+        elif excluded:
+            draft.parameters["exclude_sections"] = excluded
+            draft.description += f" (excluding {', '.join(excluded)})"
+    return drafts
+
+
+def _word_count_drafts(clause: str) -> list[Draft] | None:
+    m = _WC_LABEL_RE.search(clause)
+    if m:
+        a = to_int(m.group("a"))
+        if m.group("b"):
+            lo, hi = sorted((a, to_int(m.group("b"))))
+            return [
+                _wc("min", lo, f"lower end of the range {lo:,} to {hi:,} words"),
+                _wc("max", hi, f"upper end of the range {lo:,} to {hi:,} words"),
+            ]
+        if m.group("label").lower() == "limit":
+            return [_wc("max", a, "a word limit is a maximum")]
+        return [_approx_wc(a)]
+    m = _PLUS_MINUS_RE.search(clause)
+    if m:
+        n, pct = to_int(m.group("n")), float(m.group("p"))
+        lo, hi = round(n * (1 - pct / 100)), round(n * (1 + pct / 100))
+        note = f"{n:,} words plus or minus {m.group('p')}%"
+        return [_wc("min", lo, note), _wc("max", hi, note)]
     m = _BETWEEN_RE.search(clause) or _RANGE_RE.search(clause)
     if m:
         lo, hi = to_int(m.group("a")), to_int(m.group("b"))
@@ -344,20 +504,17 @@ def match_word_count(clause: str, chunk: _Chunk) -> list[Draft] | None:
     m = _EXACT_WC_RE.search(clause)
     if m:
         return [_wc("exact", to_int(m.group("n")), "exact word count")]
+    m = _WORDS_LONG_RE.search(clause)
+    if m and not re.search(
+        r"\b(?:at (?:least|most)|no (?:more|less|fewer|longer|shorter) than|maximum|minimum|"
+        r"up to|under|below|over|exceed)\b",
+        clause,
+        I,
+    ):
+        return [_approx_wc(to_int(m.group("n")))]
     m = _APPROX_WC_RE.search(clause) or _HYPHEN_WC_RE.search(clause)
     if m:
-        n = to_int(m.group("n"))
-        return [
-            Draft(
-                f"Document length of about {n:,} words",
-                "approximate length; no limit was given",
-                category=Category.COUNT,
-                severity=Severity.MINOR,
-                vtype=D.MANUAL,
-                notes=f"'{n:,} words' is approximate, so no pass/fail limit was invented. To test it, "
-                "add a word_count rule with min and max.",
-            )
-        ]
+        return [_approx_wc(to_int(m.group("n")))]
     drafts: list[Draft] = []
     for regex, kind, delta, strict in (
         (_MIN_WC_RE, "min", 0, False),
@@ -474,13 +631,14 @@ _PUNCT_LABELS = {
 
 
 def match_forbidden_punctuation(clause: str, chunk: _Chunk) -> list[Draft] | None:
-    """`Do not use em dashes` and similar."""
+    """`Do not use em dashes`, `Em dashes are not allowed` and similar."""
     cue = re.search(_NEG, clause, I)
-    if not cue:
+    start = cue.end() if cue else 0
+    if not cue and not _PASSIVE_BAN_RE.search(clause):
         return None
     names = list(_PUNCT_NAMES.values())
     marks: list[str] = []
-    for m in _PUNCT_RE.finditer(clause, cue.end()):
+    for m in _PUNCT_RE.finditer(clause, start):
         marks.append(names[int(next(k for k, v in m.groupdict().items() if v is not None)[1:])])
     if not marks:
         return None
@@ -514,13 +672,109 @@ def match_forbidden_punctuation(clause: str, chunk: _Chunk) -> list[Draft] | Non
     ]
 
 
+# A ban cue: a negation, or a verb that means "take out" or "keep out".
+_BAN_LEAD = (
+    rf"(?:{_NEG}|\b(?:(?:is|are|be|remain|stay|keep(?: it)?)\s+)?free (?:of|from)\b"
+    r"|\b(?:remove|delete|eliminate|strip out|cut out)\b"
+    r"(?:\s+(?:all|any|every|each))?(?:\s+(?:instances?|occurrences?|uses?|mentions?))?(?:\s+of)?)"
+)
 _FORBID_QUOTED_RE = re.compile(
-    rf"{_NEG}\s+(?:(?:use|using|include|including|write|writing|say|saying|mention|mentioning|introduce|introducing|"
-    r"add|adding|contain|containing|put|repeat|repeating|leave|leaving|employ|employing)\s+)*"
-    r"(?:(?:any|the|these|those|such)\s+)*"
-    r"(?:(?P<kind>words?|phrases?|terminology|terms?|expressions?|text|strings?|wording|placeholders?)\b\s*[:\-]?\s*)?",
+    rf"{_BAN_LEAD}\s+(?:(?:use|using|include|including|write|writing|say|saying|mention|mentioning|introduce|introducing|"
+    r"add|adding|contain|containing|put|repeat|repeating|leave|leaving|employ|employing|have|having)\s+)*"
+    r"(?:(?:any|the|these|those|such|following|of)\s+)*"
+    r"(?:(?P<kind>words?|phrases?|terminology|terms?|expressions?|text|strings?|wording|placeholders?|openers?|"
+    r"sentence starters?|clich[eé]s?)\b\s*)?"
+    r"(?:(?:like|such as|including|e\.g\.,?|for example,?|for instance,?|as follows)\s*)?(?:[:\-]\s*)?",
     I,
 )
+# Passive bans: `"X" is not allowed`, `The following phrases are banned: "X", "Y"`.
+_PASSIVE_BAN_RE = re.compile(
+    r"\b(?:is|are|will be|should be)\s+(?:strictly\s+)?"
+    r"(?:not\s+(?:allowed|permitted|acceptable|accepted|to be used)|banned|forbidden|prohibited|"
+    r"unacceptable|disallowed|off[- ]limits)\b",
+    I,
+)
+_KIND_RE = re.compile(
+    r"\b(?P<kind>words?|phrases?|terminology|terms?|expressions?|wording|openers?|clich[eé]s?)\b", I
+)
+# "Do not begin paragraphs with X" is about position, not a ban everywhere.
+_POSITION_RE = re.compile(
+    r"\b(?:begin|beginning|start|starting|open|opening|end|ending|close|closing|finish|finishing|"
+    r"conclude|concluding|follow|precede)\b",
+    I,
+)
+_WORD_TAIL_RE = re.compile(
+    r"([\w'’-]+(?:\s*(?:,\s*(?:and|or)\s+|,\s*|\s+and\s+|\s+or\s+)[\w'’-]+)*)\s*$"
+)
+
+
+def _word_tail(text: str) -> list[str]:
+    tail = _WORD_TAIL_RE.match(text)
+    if not tail:
+        return []
+    return [v for v in re.split(r"\s*(?:,|\band\b|\bor\b)\s*", tail.group(1)) if v]
+
+
+def _ban_draft(values: list[str], kind: str) -> Draft:
+    whole = kind.lower().startswith("word")
+    shown = ", ".join(f'"{v}"' for v in values)
+    params: dict[str, Any] = {"values": values}
+    if whole:
+        # A banned word is banned in every form: delve, delves, delved, delving.
+        params.update({"whole_word": True, "inflections": True})
+    return _det(
+        f"Do not use {shown}",
+        "forbidden_text",
+        params,
+        Category.TERMINOLOGY,
+        Severity.MAJOR,
+        "forbidden_text"
+        + (
+            " (whole words and their endings, case-insensitive)" if whole else " (case-insensitive)"
+        ),
+    )
+
+
+_PRONOUN_RE = re.compile(
+    r"\bfirst[- ]person(?:\s+(?:singular|plural))?\s+(?:pronouns?|voice|narration)\b", I
+)
+_DEFAULT_PRONOUNS = ["I", "me", "my", "mine", "we", "us", "our", "ours"]
+
+
+def _first_person_ban(clause: str) -> list[Draft] | None:
+    """`Avoid first person pronouns (I, we, our)` -> whole-word, case-sensitive ban.
+
+    Case-sensitive so "US" and "USA" are not read as "us". Each pronoun is also listed
+    with a capital letter for the start of a sentence ("I" stays as it is).
+    """
+    m = _PRONOUN_RE.search(clause)
+    if not m or not re.search(_BAN_LEAD, clause[: m.start()], I):
+        return None
+    listed = re.search(r"\(([^)]*)\)", clause[m.end() :])
+    words = (
+        [w for w in re.split(r"[\s,/]+|\band\b|\bor\b|\betc\.?", listed.group(1)) if w.strip()]
+        if listed
+        else []
+    )
+    words = [w.strip(" .'\"") for w in words if re.fullmatch(r"[A-Za-z]+", w.strip(" .'\""))]
+    if not words:
+        words = list(_DEFAULT_PRONOUNS)
+    values: list[str] = []
+    for w in words:
+        forms = ["I"] if w.lower() == "i" else [w.lower(), w.lower().capitalize()]
+        values.extend(f for f in forms if f not in values)
+    return [
+        _det(
+            "Do not use first-person pronouns (" + ", ".join(dict.fromkeys(words)) + ")",
+            "forbidden_text",
+            {"values": values, "whole_word": True, "case_sensitive": True},
+            Category.STYLE,
+            Severity.MAJOR,
+            "forbidden_text (whole words, case-sensitive so 'US' is not 'us')",
+        )
+    ]
+
+
 _TOKEN_RE = re.compile(
     r"\b(?:no|without|avoid|do not (?:leave|include|use))\s+(?:any\s+)?(?P<tok>TODO|TBD|FIXME|lorem ipsum)\b",
     I,
@@ -528,31 +782,41 @@ _TOKEN_RE = re.compile(
 
 
 def match_forbidden_text(clause: str, chunk: _Chunk) -> list[Draft] | None:
-    """`Do not use the phrase "X"`, `avoid the word delve`, `no TODO`."""
+    """`Do not use the phrase "X"`, `avoid phrases like "X", "Y"`, `"X" is not allowed`,
+    `the following words are banned: a, b`, `remove all instances of "X"`, `no TODO`."""
+    pronouns = _first_person_ban(clause)
+    if pronouns:
+        return pronouns
     for m in _FORBID_QUOTED_RE.finditer(clause):
         values = _quote_list(clause, m.end())
         kind = (m.group("kind") or "").lower()
         if not values and kind.startswith("word"):
-            tail = re.match(
-                r"([\w'’-]+(?:\s*(?:,\s*(?:and|or)\s+|,\s*|\s+and\s+|\s+or\s+)[\w'’-]+)*)\s*$",
-                clause[m.end() :],
-            )
-            if tail:
-                values = [v for v in re.split(r"\s*(?:,|\band\b|\bor\b)\s*", tail.group(1)) if v]
+            values = _word_tail(clause[m.end() :])
         if values:
-            whole = kind.startswith("word")
-            shown = ", ".join(f'"{v}"' for v in values)
-            return [
-                _det(
-                    f"Do not use {shown}",
-                    "forbidden_text",
-                    {"values": values, "whole_word": whole} if whole else {"values": values},
-                    Category.TERMINOLOGY,
-                    Severity.MAJOR,
-                    "forbidden_text"
-                    + (" (whole words, case-insensitive)" if whole else " (case-insensitive)"),
-                )
-            ]
+            return [_ban_draft(values, kind)]
+    passive = _PASSIVE_BAN_RE.search(clause)
+    if passive:
+        kind_m = _KIND_RE.search(clause)
+        kind = kind_m.group("kind") if kind_m else ""
+        values = _quoted(clause)
+        if not values and kind.lower().startswith("word") and ":" in clause:
+            values = _word_tail(clause.split(":", 1)[1].strip())
+        if values:
+            return [_ban_draft(values, kind)]
+    # Quoted phrases named as words/phrases with a ban cue anywhere in the clause, unless the
+    # clause is about where the phrase goes ("do not begin paragraphs with ...").
+    quoted = _quoted(clause)
+    kind_m = _KIND_RE.search(clause)
+    if (
+        quoted
+        and kind_m
+        and re.search(_BAN_LEAD, clause, I)
+        and not _POSITION_RE.search(clause)
+        and not re.search(
+            r"\b(?:must|should|need to|needs to|has to|shall)\b(?!\s+(?:not|never))", clause, I
+        )
+    ):
+        return [_ban_draft(quoted, kind_m.group("kind"))]
     token_match = _TOKEN_RE.search(clause)
     if token_match:
         after = clause[token_match.start() :]
@@ -1058,6 +1322,9 @@ _REQ_QUOTED_LEAD_RE = re.compile(
 def match_required_text(clause: str, chunk: _Chunk) -> list[Draft] | None:
     """`include the phrase "X"`, `use the terminology "Y"`."""
     for m in _REQUIRED_QUOTED_RE.finditer(clause):
+        if re.search(rf"{_BAN_LEAD}|\bnot\b|n't\b", clause[: m.start()], I):
+            # "does not contain X" is a ban; never turn it into "must include X".
+            return None
         values = _quote_list(clause, m.end())
         if values and _REQ_QUOTED_LEAD_RE.search(clause):
             whole = (m.group("kind") or "").lower().startswith("word")
@@ -1236,10 +1503,11 @@ def match_spelling_variant(clause: str, chunk: _Chunk) -> list[Draft] | None:
         _det(
             f"Use {variant.capitalize()} spelling",
             "spelling_variant",
-            {"variant": variant},
+            # Reference lists keep each source's own spelling (Centers for Disease Control).
+            {"variant": variant, "exclude_sections": ["References"]},
             Category.STYLE,
             Severity.MINOR,
-            "word-list check for the other variant's spellings",
+            "word-list check for the other variant's spellings, outside the reference list",
         )
     ]
 
@@ -1518,6 +1786,16 @@ _CONTENT_RE = re.compile(
 )
 
 
+# "Font: Times New Roman 12, double spacing" states a formatting rule without a verb. It is
+# recorded (as unsupported) rather than skipped, so the user sees it was not checked.
+_FORMAT_LABEL_RE = re.compile(
+    r"^\s*(?:fonts?|font size|typeface|line spacing|spacing|margins?|paper size|page size|"
+    r"referencing(?: style)?|reference style|citation style|citations?|alignment|page numbers?|"
+    r"font and spacing|formatting)\s*:",
+    I,
+)
+
+
 def _is_instruction(clause: str) -> bool:
     if clause.endswith("?") or len(clause.split()) < 3:
         return False
@@ -1603,7 +1881,7 @@ def extract_requirements(text: str, *, id_prefix: str = "SG") -> ExtractionResul
                     if drafts:
                         break
                 if not drafts:
-                    if not _is_instruction(clause):
+                    if not _is_instruction(clause) and not _FORMAT_LABEL_RE.match(clause):
                         result.skipped.append(clause)
                         continue
                     drafts = [fallback(clause)]

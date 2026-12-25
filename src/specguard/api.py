@@ -128,7 +128,11 @@ def compare_preserved(
     normalize_whitespace: bool = True,
     normalize_quotes: bool = False,
 ) -> CheckResult:
-    """Check that each protected passage appears in `content` exactly, with a diff if not."""
+    """Check that each protected passage appears in `content` exactly, with a diff if not.
+
+    `normalize_quotes` treats curly and straight quotes as equal and ignores invisible
+    characters; turn it on for text copied out of Word.
+    """
     texts = [protected] if isinstance(protected, str) else list(protected)
     requirement = Requirement(
         id="PRESERVE",

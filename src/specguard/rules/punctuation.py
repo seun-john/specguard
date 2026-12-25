@@ -25,11 +25,30 @@ NAMED_MARKS: dict[str, list[str]] = {
     "en_dash": ["–"],
     "semicolon": [";"],
     "exclamation_mark": ["!"],
-    "ellipsis": ["…"],
+    "ellipsis": ["…", "..."],
     "colon": [":"],
     "double_hyphen": ["--"],
     "ampersand": ["&"],
     "curly_quotes": ["“", "”", "‘", "’"],
+    "dash": ["—", "–"],
+    "bracket": ["[", "]"],
+    "parenthesis": ["(", ")"],
+    # Dash look-alikes typed in place of an em dash: a double hyphen, a horizontal bar and
+    # a hyphen with a space on each side.
+    "dash_like": ["—", "--", "―", " - "],
+}
+
+# Other spellings people use for the same marks.
+_ALIASES: dict[str, str] = {
+    "ellipses": "ellipsis",
+    "semi_colon": "semicolon",
+    "exclamation_point": "exclamation_mark",
+    "exclamation": "exclamation_mark",
+    "square_bracket": "bracket",
+    "parentheses": "parenthesis",
+    "paren": "parenthesis",
+    "round_bracket": "parenthesis",
+    "dashlike": "dash_like",
 }
 
 
@@ -37,6 +56,7 @@ def resolve_mark(name: str) -> list[str]:
     """Map `em dash`, `em-dashes`, `em_dash` or a literal character to the characters to search."""
     key = name.strip().lower().replace("-", "_").replace(" ", "_")
     for candidate in (key, key.removesuffix("s"), key.removesuffix("es")):
+        candidate = _ALIASES.get(candidate, candidate)
         if candidate in NAMED_MARKS:
             return list(NAMED_MARKS[candidate])
     stripped = name.strip()
@@ -61,7 +81,9 @@ class ForbiddenPunctuationRule(RuleChecker):
     summary = "Listed punctuation marks may not appear (or only up to `max_allowed` times)."
     parameter_help: ClassVar[dict[str, str]] = {
         "marks": "Names (em_dash, en_dash, semicolon, exclamation_mark, ellipsis, colon, "
-        "double_hyphen, ampersand, curly_quotes) or literal characters.",
+        "double_hyphen, ampersand, curly_quotes, dash, bracket, parenthesis, dash_like) or "
+        "literal characters. `dash_like` adds typed substitutes for an em dash "
+        "(--, ― and a spaced hyphen).",
         "max_allowed": "Total occurrences tolerated across all marks (default 0).",
         "exclude_code_blocks / exclude_sections": "Skip parts of the document.",
     }
@@ -79,7 +101,8 @@ class ForbiddenPunctuationRule(RuleChecker):
     def check(self, document: Document, requirement: Requirement) -> CheckResult:
         cfg = self.parse(requirement.parameters)
         units, notes = cfg.scope.select(document)
-        hits = find_literals(units, cfg.marks, case_sensitive=True, whole_word=False)
+        # No typographic folding: the characters themselves are the target here.
+        hits = find_literals(units, cfg.marks, case_sensitive=True, whole_word=False, fold=False)
         n = len(hits)
         shown = ", ".join(f'"{m}"' for m in cfg.marks)
         allowed = "none" if cfg.max_allowed == 0 else f"at most {cfg.max_allowed}"
